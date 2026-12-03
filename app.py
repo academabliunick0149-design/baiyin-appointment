@@ -10,7 +10,7 @@ from collections import defaultdict
 ssl._create_default_https_context = ssl._create_unverified_context
 
 st.set_page_config(page_title="百胤預約自動化系統", layout="centered")
-st.title("🏥 百胤視力整復所 - 預約訊息 (V19 雙分店與智慧分頁最終版 v12)")
+st.title("🏥 百胤視力整復所 - 預約訊息 (V19 雙分店與智慧分頁最終版 v13)")
 
 # 🌟 初始化排除關鍵字
 if 'admin_keywords' not in st.session_state:
@@ -645,7 +645,7 @@ def generate_weekly_excel_bytes(all_records, target_date_input, admin_keywords):
             main_service_name = ""
             if main_appt:
                 dur = main_appt['custom_dur']
-                if dur is None:
+                if dur is None or dur < 15:
                     dur = main_appt['slots'] * 30
                 main_service_name = map_to_standard_service(main_appt['service'], dur, main_appt['raw_name'], main_appt['uid'])
             elif patch_appt:
@@ -1107,8 +1107,8 @@ if st.button("🔍 1. 第一階段：開始分析資料", type="primary") or st.
                                 active_appts = []
                             continue
                             
-                        # 星號延續 (🌟 升級相容 *80分鐘, *(80) 與 *民權店 等格式之智慧繼承延伸星號)
-                        if cell_str.startswith("*"):
+                        # 星號延續 (🌟 升級相容 *80分鐘, *(80) 與 *民權店 等格式之智慧繼承延伸星號，全半形相容)
+                        if cell_str.startswith("*") or cell_str.startswith("＊"):
                             if active_appts:
                                 # 🌟 智慧判別並追加三伏貼/三九貼療程 (當星號延續格本身帶有備註，如 *三伏貼)
                                 raw_name_lower = cell_str.lower()
@@ -1138,14 +1138,33 @@ if st.button("🔍 1. 第一階段：開始分析資料", type="primary") or st.
                                     # 🌟 若星號備註中含有「民權店」，自動繼承分店標記予前一病患
                                     if "民權店" in cell_str:
                                         appt['branch'] = "民權店"
-                                    # 🌟 提取自訂時長數字
-                                    if cell_str != "*":
+                                    # 🌟 提取自訂時長數字（相容全半形星號，加入合理時長下限防禦 >= 15，避免小數字干擾）
+                                    if cell_str not in ["*", "＊"]:
                                         try:
                                             # 僅在有合理時長表示 (如 80, 50) 且非日期 (補12/28) 狀態下設定時長
                                             if "補" not in cell_str and "/" not in cell_str:
-                                                dur_match = re.search(r'\d+', cell_str)
-                                                if dur_match:
-                                                    appt['custom_dur'] = int(dur_match.group())
+                                                hr_match = re.search(r'(\d+)\s*(?:小時|hr|h)', cell_str, re.IGNORECASE)
+                                                seg_match = re.search(r'(\d+)\s*(?:節|格)', cell_str)
+                                                min_match = re.search(r'(\d+)\s*(?:分鐘|分)', cell_str)
+                                                paren_match = re.search(r'[\(（](\d+)[\)）]', cell_str)
+                                                num_match = re.search(r'\d+', cell_str)
+                                                
+                                                if hr_match:
+                                                    appt['custom_dur'] = int(hr_match.group(1)) * 60
+                                                elif seg_match:
+                                                    appt['custom_dur'] = int(seg_match.group(1)) * 30
+                                                elif min_match:
+                                                    val = int(min_match.group(1))
+                                                    if val >= 15:
+                                                        appt['custom_dur'] = val
+                                                elif paren_match:
+                                                    val = int(paren_match.group(1))
+                                                    if val >= 15:
+                                                        appt['custom_dur'] = val
+                                                elif num_match:
+                                                    val = int(num_match.group())
+                                                    if val >= 15:
+                                                        appt['custom_dur'] = val
                                         except:
                                             pass
                             continue
@@ -1289,14 +1308,18 @@ if st.button("🔍 1. 第一階段：開始分析資料", type="primary") or st.
                                         override_m = time_match.group(2)
                                         appt['time'] = f"{override_h}:{override_m}"
                                         
-                                    # 2. 搜尋是否有自訂時長 (50) 或 50分鐘
+                                    # 2. 搜尋是否有自訂時長 (50) 或 50分鐘（加入合理時長下限防禦 >= 15，避免成員序號如 (2) 誤傷時長）
                                     dur_match = re.search(r'[\(（](\d+)[\)）]', raw_name)
                                     if dur_match:
-                                        appt['custom_dur'] = int(dur_match.group(1))
-                                    else:
+                                        val = int(dur_match.group(1))
+                                        if val >= 15:
+                                            appt['custom_dur'] = val
+                                    if appt['custom_dur'] is None:
                                         dur_match_text = re.search(r'(\d+)\s*(?:分鐘|分)', raw_name)
                                         if dur_match_text:
-                                            appt['custom_dur'] = int(dur_match_text.group(1))
+                                            val = int(dur_match_text.group(1))
+                                            if val >= 15:
+                                                appt['custom_dur'] = val
                                             
                                 active_appts.append(appt)
                     if active_appts:
@@ -1403,9 +1426,9 @@ if st.session_state.get('analysis_done'):
             lines.append("")
             
             for a in appts:
-                # 計算時長
+                # 計算時長 (加入時長下限防禦 >= 15，低於15分鐘臨床不合理，自動依 slots 重新計算)
                 dur = a['custom_dur']
-                if dur is None:
+                if dur is None or dur < 15:
                     dur = a['slots'] * 30
                     
                 # 分店前綴與時長顯示
@@ -1518,7 +1541,7 @@ if st.session_state.get('analysis_done'):
                     main_fee = 0
                     if main_appt:
                         dur = main_appt['custom_dur']
-                        if dur is None:
+                        if dur is None or dur < 15:
                             dur = main_appt['slots'] * 30
                         main_service_name = map_to_standard_service(main_appt['service'], dur, main_appt['raw_name'], uid)
                         main_fee = SERVICE_PRICES.get(main_service_name, 0)
